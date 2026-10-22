@@ -1,4 +1,6 @@
+import Link from "next/link";
 import { Suspense } from "react";
+import { UsersRound } from "lucide-react";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth-helpers";
 import { requireCasaActiva } from "@/lib/casa-server";
@@ -15,6 +17,7 @@ import { StatsCards } from "@/components/dashboard/stats-cards";
 import { RutaStatsCards } from "@/components/dashboard/ruta-stats-cards";
 import { EstadisticasControles } from "@/components/estadisticas/estadisticas-controles";
 import { Spinner } from "@/components/ui/spinner";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableHeader,
@@ -65,11 +68,19 @@ export default async function EstadisticasPage({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-foreground">Estadísticas globales</h1>
-        <p className="text-sm text-muted-foreground">
-          Avance de captura en todo el estado · {CASA_LABEL[casa]}.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold text-foreground">Estadísticas globales</h1>
+          <p className="text-sm text-muted-foreground">
+            Avance de captura en todo el estado · {CASA_LABEL[casa]}.
+          </p>
+        </div>
+        <Button asChild variant="outline">
+          <Link href="/estadisticas/rg">
+            <UsersRound className="h-4 w-4" />
+            Resumen de RG
+          </Link>
+        </Button>
       </div>
 
       <div className="space-y-3">

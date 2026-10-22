@@ -27,6 +27,12 @@ test.describe("Solo Admin general entra a /cuenta/password y /estadisticas", () 
       await page.goto("/estadisticas");
       await expect(page).toHaveURL(/\/dashboard/);
     });
+
+    test(`${nombreRol} no puede ver /estadisticas/rg`, async ({ page }) => {
+      await login(page, credenciales);
+      await page.goto("/estadisticas/rg");
+      await expect(page).toHaveURL(/\/dashboard/);
+    });
   }
 });
 

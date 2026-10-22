@@ -29,14 +29,13 @@ export async function login(
   await page.getByLabel("Correo institucional").fill(usuario.correo);
   await page.getByLabel("Contraseña").fill(usuario.password);
   await page.getByRole("button", { name: /entrar/i }).click();
-  await page.waitForURL(/\/dashboard/);
-
-  // Tras iniciar sesión aparece la puerta "¿En qué casa vas a capturar?"
-  // mientras no haya cookie `casa`. Se elige una para poder seguir.
-  const botonCasa = page.getByRole("button", { name: new RegExp(`Casa ${casa}`) }).first();
-  if (await botonCasa.isVisible().catch(() => false)) {
-    await botonCasa.click();
-    await page.getByText(new RegExp(`Estás capturando en Casa ${casa}`, "i")).waitFor();
+  // Tras iniciar sesión, mientras no haya cookie `casa`, el layout de
+  // `(app)` redirige a la puerta /elegir-casa. Se elige una para seguir.
+  await page.waitForURL(/\/(dashboard|elegir-casa)/);
+  await page.waitForLoadState("networkidle");
+  if (/\/elegir-casa/.test(page.url())) {
+    await page.getByRole("button", { name: new RegExp(`Casa ${casa}`) }).first().click();
+    await page.waitForURL(/\/dashboard/);
   }
 }
 
