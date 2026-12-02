@@ -7,14 +7,17 @@ import { login, CREDENCIALES, prisma, seccionDePrueba, claveElectorDePrueba } fr
  * por persona (clave de elector + nombre) aunque estén en rutas distintas,
  * y se filtra por municipio. Si dos personas distintas quedaron con la
  * misma clave (error de captura, caso real de Matehuala) NO se juntan:
- * salen por separado y marcadas. Incluye la vista de impresión. El bloqueo para los demás roles está en
+ * salen por separado y marcadas. La misma persona con un error de dedo en
+ * el nombre sí se junta, con un aviso suave. Incluye la vista de impresión. El bloqueo para los demás roles está en
  * rbac-restricted-pages.spec.ts.
  */
 
 const sufijo = `${Date.now()}`;
 const NOMBRE_A = `PRUEBARGA${sufijo}`;
 const NOMBRE_B = `PRUEBARGB${sufijo}`;
-const NOMBRE_C = `PRUEBARGC${sufijo}`;
+// Nombre claramente distinto al de B (si solo cambiara una letra se
+// tomaría como la misma persona con un error de dedo).
+const NOMBRE_C = `OTRAPERSONA${sufijo}`;
 const casillaIds: string[] = [];
 let municipio = "";
 
@@ -25,13 +28,15 @@ test.beforeAll(async () => {
 
   const claveA = encryptField(claveElectorDePrueba());
   const claveB = encryptField(claveElectorDePrueba());
-  // RG A: dos casillas en dos rutas distintas; RG B: una casilla; RG C:
-  // otra persona capturada por error con la MISMA clave que B.
+  // RG A: tres casillas en tres rutas, una con el apellido mal escrito
+  // ("PRUEVA") — sigue siendo A; RG B: una casilla; RG C: otra persona
+  // (otro nombre y teléfono) capturada por error con la MISMA clave que B.
   const enlaces = [
-    { nombre: NOMBRE_A, clave: claveA, rutaId: `ruta-a1-${sufijo}` },
-    { nombre: NOMBRE_A, clave: claveA, rutaId: `ruta-a2-${sufijo}` },
-    { nombre: NOMBRE_B, clave: claveB, rutaId: `ruta-b-${sufijo}` },
-    { nombre: NOMBRE_C, clave: claveB, rutaId: `ruta-c-${sufijo}` },
+    { nombre: NOMBRE_A, ap: "PRUEBA", tel: "4440000001", clave: claveA, rutaId: `ruta-a1-${sufijo}` },
+    { nombre: NOMBRE_A, ap: "PRUEBA", tel: "4440000001", clave: claveA, rutaId: `ruta-a2-${sufijo}` },
+    { nombre: NOMBRE_A, ap: "PRUEVA", tel: "4440000001", clave: claveA, rutaId: `ruta-a3-${sufijo}` },
+    { nombre: NOMBRE_B, ap: "PRUEBA", tel: "4440000002", clave: claveB, rutaId: `ruta-b-${sufijo}` },
+    { nombre: NOMBRE_C, ap: "PRUEBA", tel: "4440000003", clave: claveB, rutaId: `ruta-c-${sufijo}` },
   ];
   for (const e of enlaces) {
     const casilla = await prisma.casilla.create({
@@ -47,9 +52,9 @@ test.beforeAll(async () => {
           create: {
             casa: "C26",
             nombre: e.nombre,
-            apellidoPaterno: "PRUEBA",
+            apellidoPaterno: e.ap,
             claveElectorCifrada: e.clave,
-            telefono: "4440000000",
+            telefono: e.tel,
             rutaId: e.rutaId,
           },
         },
@@ -76,7 +81,7 @@ test("Admin general ve cuántas casillas tiene cada RG, filtrando por municipio"
   );
   const lista = page.getByTestId("resumen-rg-lista");
   await expect(lista.locator("details")).toHaveCount(3);
-  await expect(lista.locator("details", { hasText: NOMBRE_A })).toContainText("2 casillas");
+  await expect(lista.locator("details", { hasText: NOMBRE_A })).toContainText("3 casillas");
   await expect(lista.locator("details", { hasText: NOMBRE_B })).toContainText("1 casilla");
   // B y C comparten clave pero son personas distintas: no se juntan, y
   // ambos quedan marcados; A no.
@@ -85,6 +90,13 @@ test("Admin general ve cuántas casillas tiene cada RG, filtrando por municipio"
   await expect(lista.locator("details", { hasText: NOMBRE_B })).toContainText(aviso);
   await expect(lista.locator("details", { hasText: NOMBRE_C })).toContainText(aviso);
   await expect(lista.locator("details", { hasText: NOMBRE_A })).not.toContainText(aviso);
+  // A tiene el apellido escrito de dos formas: aviso suave, no el fuerte.
+  await expect(lista.locator("details", { hasText: NOMBRE_A })).toContainText(
+    `Nombre escrito de varias formas: ${NOMBRE_A} PRUEBA / ${NOMBRE_A} PRUEVA`
+  );
+  await expect(lista.locator("details", { hasText: NOMBRE_B })).not.toContainText(
+    "Nombre escrito de varias formas"
+  );
 
   // "Solo RG con más de una casilla" deja fuera al RG B.
   await page.getByLabel("Solo RG con más de una casilla").check();

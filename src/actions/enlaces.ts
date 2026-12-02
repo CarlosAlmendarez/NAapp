@@ -15,8 +15,7 @@ import {
   type CasillaBusquedaRuta,
 } from "@/lib/rutas-query";
 import { encryptField, decryptField } from "@/lib/crypto";
-import { nombreCompleto } from "@/lib/utils";
-import { normalizarTexto } from "@/lib/resumen-rg";
+import { esMismaPersona } from "@/lib/misma-persona";
 import { registrarAuditoria } from "@/lib/audit";
 import { ejecutarAccion, AccionError, type ActionResult } from "@/lib/action-result";
 
@@ -123,18 +122,19 @@ export async function guardarRutaEnlaces(
 
     // Una misma clave de elector no puede quedar a nombre de dos personas
     // distintas (error de captura típico: copiar/autocompletar la clave del
-    // RG anterior). La misma persona con varias rutas sí está permitida.
+    // RG anterior). La misma persona con varias rutas sí está permitida,
+    // aunque su nombre traiga un error de dedo (ver esMismaPersona).
     // La clave se cifra con IV aleatorio, así que hay que descifrar para
     // comparar; son a lo más unos miles de enlaces.
     if (datos.claveElector) {
       const claveNueva = datos.claveElector.trim().toUpperCase();
-      const nombreNuevo = normalizarTexto(nombreCompleto(datos));
       const otros = await prisma.enlaceCasilla.findMany({
         where: { casillaId: { notIn: idsUnicos } },
         select: {
           nombre: true,
           apellidoPaterno: true,
           apellidoMaterno: true,
+          telefono: true,
           claveElectorCifrada: true,
         },
       });
@@ -145,7 +145,7 @@ export async function guardarRutaEnlaces(
         } catch {
           return false;
         }
-        return clave === claveNueva && normalizarTexto(nombreCompleto(o)) !== nombreNuevo;
+        return clave === claveNueva && !esMismaPersona(o, datos);
       });
       if (choca) {
         throw new AccionError(

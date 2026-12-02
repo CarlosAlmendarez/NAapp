@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { ArrowLeft, Printer, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Info, Printer, TriangleAlert } from "lucide-react";
 import { requireUser } from "@/lib/auth-helpers";
 import { CASA_LABEL } from "@/lib/casa";
 import { municipiosDisponibles, distritosDisponibles } from "@/lib/casillas-query";
@@ -166,6 +166,17 @@ async function Resumen({
         </div>
       )}
 
+      {r.rgConNombreVariante > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-secondary/50 p-3 text-sm text-muted-foreground">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>
+            <b className="text-foreground">{formatNumero(r.rgConNombreVariante)} RG</b> tienen su
+            nombre o teléfono escrito de varias formas en distintas rutas (se cuentan como una sola
+            persona). Conviene dejarlo igual, como viene en la INE, desde “Editar ruta”.
+          </p>
+        </div>
+      )}
+
       {!municipioSeleccionado && r.porMunicipio.length > 1 && (
         <PorMunicipio r={r} />
       )}
@@ -309,6 +320,7 @@ function FilaRg({ rg }: { rg: ResumenRg }) {
               Clave de elector repetida con otra persona
             </p>
           )}
+          <VariantesCapturadas rg={rg} />
           <p className="text-xs text-muted-foreground">
             Tel. {rg.telefono} · {rg.municipios.join(", ")}
           </p>
@@ -341,5 +353,23 @@ function FilaRg({ rg }: { rg: ResumenRg }) {
         ))}
       </ul>
     </details>
+  );
+}
+
+/** Aviso suave: la misma persona capturada con el nombre/teléfono distinto. */
+function VariantesCapturadas({ rg }: { rg: ResumenRg }) {
+  if (rg.nombresCapturados.length === 0 && rg.telefonosCapturados.length === 0) return null;
+  return (
+    <div className="flex items-start gap-1 text-xs text-muted-foreground">
+      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <div>
+        {rg.nombresCapturados.length > 0 && (
+          <p>Nombre escrito de varias formas: {rg.nombresCapturados.join(" / ")}</p>
+        )}
+        {rg.telefonosCapturados.length > 0 && (
+          <p>Teléfono capturado de varias formas: {rg.telefonosCapturados.join(" / ")}</p>
+        )}
+      </div>
+    </div>
   );
 }

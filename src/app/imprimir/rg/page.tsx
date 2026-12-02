@@ -42,6 +42,8 @@ tr { break-inside:avoid; }
 td.num, th.num { text-align:right; white-space:nowrap; }
 .nombre { font-weight:600; }
 .rep { color:#7a4a07; font-size:9px; font-weight:600; }
+.var { color:#555; font-size:9px; }
+.nota { border:1px solid #bbb; color:#444; border-radius:4px; padding:2mm; margin-bottom:5mm; font-size:9.5px; }
 .casillas { font-size:9.5px; color:#333; }
 .secc-tit { font-size:12px; font-weight:700; margin:5mm 0 2mm; }
 .vacio { color:#999; }
@@ -147,6 +149,13 @@ export default async function ImprimirResumenRgPage({
             capturada para otra persona (marcados abajo). Revisar y corregir desde “Editar ruta”.
           </p>
         )}
+        {r.rgConNombreVariante > 0 && (
+          <p className="nota">
+            ⓘ {formatNumero(r.rgConNombreVariante)} RG tienen su nombre o teléfono escrito de varias
+            formas en distintas rutas (se cuentan como una sola persona). Conviene unificarlo desde
+            “Editar ruta”.
+          </p>
+        )}
 
         {!vista.municipio && r.porMunicipio.length > 1 && (
           <>
@@ -206,6 +215,16 @@ export default async function ImprimirResumenRgPage({
                     </p>
                     {rg.claveRepetida && (
                       <p className="rep">⚠ Clave de elector repetida con otra persona</p>
+                    )}
+                    {rg.nombresCapturados.length > 0 && (
+                      <p className="var">
+                        ⓘ Nombre escrito de varias formas: {rg.nombresCapturados.join(" / ")}
+                      </p>
+                    )}
+                    {rg.telefonosCapturados.length > 0 && (
+                      <p className="var">
+                        ⓘ Teléfono capturado de varias formas: {rg.telefonosCapturados.join(" / ")}
+                      </p>
                     )}
                   </td>
                   <td className="casillas">

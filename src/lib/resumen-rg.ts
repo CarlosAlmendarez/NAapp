@@ -5,6 +5,7 @@ import { filtroCasillasPorRol, type UsuarioAutenticado } from "@/lib/auth-helper
 import { decryptField } from "@/lib/crypto";
 import { nombreCompleto } from "@/lib/utils";
 import { esCasa } from "@/lib/casa";
+import { esMismaPersona, normalizarTexto, type DatosPersona } from "@/lib/misma-persona";
 
 /**
  * Reporte "Resumen de RG" (solo Admin general, ver
@@ -14,15 +15,16 @@ import { esCasa } from "@/lib/casa";
  * agrupa los enlaces por PERSONA para ver cuántos RG distintos hay y
  * cuántas casillas cubre cada uno.
  *
- * La persona se identifica por su clave de elector + nombre normalizado
- * (la clave se descifra solo aquí, en el servidor, y NUNCA se devuelve ni
- * se usa como id hacia el cliente); si no se pudiera descifrar, se cae a
- * nombre + teléfono. La clave SOLA no basta: si por un error de captura
- * dos personas distintas quedaron con la misma clave, se mostrarían como
- * un único RG con las casillas de ambos (caso real en Matehuala). Por eso
- * se agrupa por clave + nombre y, cuando una clave aparece con más de un
- * nombre, se marca `claveRepetida` para que el Admin la corrija. Solo
- * lectura: no toca ningún dato.
+ * La persona se identifica por su clave de elector (descifrada solo aquí,
+ * en el servidor; NUNCA se devuelve ni se usa como id hacia el cliente);
+ * si no se pudiera descifrar, se cae a nombre + teléfono. Dentro de una
+ * misma clave se separa a quien claramente es OTRA persona (nombre y
+ * teléfono distintos, ver `esMismaPersona` en src/lib/misma-persona.ts):
+ *   - Misma clave, otra persona (caso real de Matehuala) → RG separados y
+ *     marcados con `claveRepetida` (aviso fuerte: una clave está mal).
+ *   - Misma persona con el nombre tecleado distinto en alguna ruta → un
+ *     solo RG, con `nombresCapturados` (aviso suave: unificar el nombre).
+ * Solo lectura: no toca ningún dato.
  */
 
 export type FiltrosResumenRg = {
@@ -57,6 +59,13 @@ export type ResumenRg = {
    * "Editar ruta".
    */
   claveRepetida: boolean;
+  /**
+   * Formas distintas en que se capturó el nombre (o el teléfono) de esta
+   * misma persona; vacío si siempre se capturó igual. Aviso suave: hay
+   * que dejarlo igual en todas sus rutas.
+   */
+  nombresCapturados: string[];
+  telefonosCapturados: string[];
 };
 
 export type ResumenRgMunicipio = {
@@ -76,35 +85,39 @@ export type ResultadoResumenRg = {
   maxCasillas: number;
   /** Cuántos RG comparten su clave de elector con otra persona. */
   rgConClaveRepetida: number;
+  /** Cuántos RG tienen su nombre/teléfono escrito de varias formas. */
+  rgConNombreVariante: number;
   /** Cuántos RG tienen 1, 2, 3 y 4 o más casillas. */
   distribucion: { uno: number; dos: number; tres: number; cuatroOMas: number };
   porMunicipio: ResumenRgMunicipio[];
 };
 
-export function normalizarTexto(v: string): string {
-  return v
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toUpperCase();
+export { normalizarTexto };
+
+function descifrarClave(cifrada: string): string | null {
+  try {
+    return decryptField(cifrada).trim().toUpperCase() || null;
+  } catch {
+    return null;
+  }
 }
 
-function clavePersona(e: {
-  claveElectorCifrada: string;
-  nombre: string;
-  apellidoPaterno: string;
-  apellidoMaterno: string | null;
-  telefono: string;
-}): { persona: string; clave: string | null } {
-  const nombre = normalizarTexto(nombreCompleto(e));
-  try {
-    const clave = decryptField(e.claveElectorCifrada).trim().toUpperCase();
-    if (clave) return { persona: `clave:${clave}|${nombre}`, clave };
-  } catch {
-    // Cae al respaldo de abajo.
+/** Cuenta cuántas veces aparece cada valor y lo agrega si no estaba. */
+function contar(m: Map<string, number>, v: string) {
+  m.set(v, (m.get(v) ?? 0) + 1);
+}
+
+/** El valor más repetido (en empate, el primero que se capturó). */
+function masFrecuente(m: Map<string, number>): string {
+  let mejor = "";
+  let max = -1;
+  for (const [v, n] of m) {
+    if (n > max) {
+      mejor = v;
+      max = n;
+    }
   }
-  return { persona: `persona:${nombre}|${e.telefono}`, clave: null };
+  return mejor;
 }
 
 export async function obtenerResumenRg(
@@ -143,24 +156,34 @@ export async function obtenerResumenRg(
     }),
   ]);
 
-  type Acc = ResumenRg & { busqueda: string; clave: string | null };
-  const porPersona = new Map<string, Acc>();
-  // Cuántas personas (nombres distintos) usan cada clave de elector.
-  const personasPorClave = new Map<string, Set<string>>();
+  type Acc = Omit<ResumenRg, "nombresCapturados" | "telefonosCapturados"> & {
+    busqueda: string;
+    clave: string | null;
+    /** Capturas ya agrupadas aquí, para comparar con `esMismaPersona`. */
+    muestras: DatosPersona[];
+    nombres: Map<string, number>;
+    telefonos: Map<string, number>;
+  };
+  const grupos: Acc[] = [];
+  const porClave = new Map<string, Acc[]>();
+  const sinClave = new Map<string, Acc>();
 
   for (const e of enlaces) {
-    const { persona, clave } = clavePersona(e);
+    const clave = descifrarClave(e.claveElectorCifrada);
+    const nombre = normalizarTexto(nombreCompleto(e));
+    let rg: Acc | undefined;
     if (clave) {
-      const set = personasPorClave.get(clave) ?? new Set<string>();
-      set.add(persona);
-      personasPorClave.set(clave, set);
+      const candidatos = porClave.get(clave) ?? [];
+      rg = candidatos.find((g) => g.muestras.some((m) => esMismaPersona(m, e)));
+      if (!rg) porClave.set(clave, candidatos);
+    } else {
+      rg = sinClave.get(`${nombre}|${e.telefono}`);
     }
-    let rg = porPersona.get(persona);
     if (!rg) {
       rg = {
         id: e.id,
-        nombre: nombreCompleto(e),
-        telefono: e.telefono,
+        nombre: "",
+        telefono: "",
         totalCasillas: 0,
         municipios: [],
         distritos: [],
@@ -169,21 +192,32 @@ export async function obtenerResumenRg(
         claveRepetida: false,
         busqueda: "",
         clave,
+        muestras: [],
+        nombres: new Map(),
+        telefonos: new Map(),
       };
-      porPersona.set(persona, rg);
+      grupos.push(rg);
+      if (clave) porClave.get(clave)!.push(rg);
+      else sinClave.set(`${nombre}|${e.telefono}`, rg);
     }
     rg.totalCasillas += 1;
     rg.casillas.push({ ...e.casilla, casa: e.casa });
     if (!rg.municipios.includes(e.casilla.municipio)) rg.municipios.push(e.casilla.municipio);
     if (!rg.distritos.includes(e.casilla.distritoLocal)) rg.distritos.push(e.casilla.distritoLocal);
     if (!rg.casas.includes(e.casa)) rg.casas.push(e.casa);
+    rg.muestras.push(e);
+    contar(rg.nombres, nombreCompleto(e));
+    contar(rg.telefonos, e.telefono);
     // Búsqueda por cualquiera de los nombres/teléfonos con que se capturó.
-    rg.busqueda += ` ${normalizarTexto(nombreCompleto(e))} ${e.telefono}`;
+    rg.busqueda += ` ${nombre} ${e.telefono}`;
   }
 
-  let todos = Array.from(porPersona.values());
+  let todos = grupos;
   for (const rg of todos) {
-    rg.claveRepetida = rg.clave !== null && (personasPorClave.get(rg.clave)?.size ?? 0) > 1;
+    // Se muestra la forma del nombre/teléfono más usada.
+    rg.nombre = masFrecuente(rg.nombres);
+    rg.telefono = masFrecuente(rg.telefonos);
+    rg.claveRepetida = rg.clave !== null && (porClave.get(rg.clave)?.length ?? 0) > 1;
   }
   if (filtros.buscar) {
     const q = normalizarTexto(filtros.buscar);
@@ -200,8 +234,12 @@ export async function obtenerResumenRg(
         a.tipoCasilla.localeCompare(b.tipoCasilla)
     );
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { busqueda, clave, ...resto } = rg;
-    return resto;
+    const { busqueda, clave, muestras, nombres, telefonos, ...resto } = rg;
+    return {
+      ...resto,
+      nombresCapturados: nombres.size > 1 ? Array.from(nombres.keys()) : [],
+      telefonosCapturados: telefonos.size > 1 ? Array.from(telefonos.keys()) : [],
+    };
   });
 
   const distribucion = { uno: 0, dos: 0, tres: 0, cuatroOMas: 0 };
@@ -254,6 +292,9 @@ export async function obtenerResumenRg(
     rgConVarias: rgs.length - distribucion.uno,
     maxCasillas,
     rgConClaveRepetida: rgs.filter((rg) => rg.claveRepetida).length,
+    rgConNombreVariante: rgs.filter(
+      (rg) => rg.nombresCapturados.length > 0 || rg.telefonosCapturados.length > 0
+    ).length,
     distribucion,
     porMunicipio: Array.from(municipios.values()).sort((a, b) =>
       a.municipio.localeCompare(b.municipio)

@@ -712,6 +712,26 @@ test.describe.serial("Rutas: clave de elector repetida con otra persona", () => 
     expect(await prisma.enlaceCasilla.count({ where: { casillaId: casillaIds[1] } })).toBe(0);
   });
 
+  test("la misma persona con un error de dedo en el nombre NO se toma como otra", async ({
+    page,
+  }) => {
+    // "OTRAPERSONA PRUEVAA" vs "OTRAPERSONA PRUEBA": dos letras de
+    // diferencia y otro teléfono → misma persona con error de dedo; no debe
+    // bloquearse por "clave de otra persona".
+    await login(page, CREDENCIALES.rg);
+    await page.goto(`/rutas/${casillaIds[1]}`);
+    await page.getByLabel("Nombre(s)").fill("OtraPersona");
+    await page.getByLabel("Apellido paterno").fill("Pruevaa");
+    await page.getByLabel(/Clave de elector/).fill(clave);
+    await page.getByLabel("Teléfono").fill("4441234567");
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
+
+    await page.waitForURL(/\/rutas$/);
+    // Se libera la casilla para la siguiente prueba.
+    await prisma.enlaceCasilla.delete({ where: { casillaId: casillaIds[1] } });
+  });
+
   test("la MISMA persona sí puede usar su clave en otra ruta", async ({ page }) => {
     await login(page, CREDENCIALES.rg);
     await page.goto(`/rutas/${casillaIds[1]}`);
