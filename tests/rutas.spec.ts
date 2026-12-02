@@ -6,7 +6,7 @@ import {
   seccionDePrueba,
   claveElectorDePrueba,
 } from "./helpers";
-import { encryptField } from "../src/lib/crypto";
+import { encryptField, decryptField } from "../src/lib/crypto";
 
 /**
  * Módulo de Rutas: el Representante General (RG) recorre las casillas de
@@ -22,6 +22,9 @@ import { encryptField } from "../src/lib/crypto";
  */
 const MARCADOR = "PRUEBA-E2E";
 
+/** Botón de guardar: "Guardar ruta" al crear, "Guardar cambios de la ruta" al editar. */
+const GUARDAR_RUTA = /^Guardar (ruta|cambios de la ruta)$/;
+
 /** Distrito exacto que tiene asignado el RG de prueba (ver scripts/sembrar-usuarios-prueba.ts). */
 const DISTRITO_RG = "2. SALINAS";
 
@@ -29,7 +32,8 @@ async function crearCasillaDePrueba(
   page: import("@playwright/test").Page,
   distritoLocal: string,
   municipio: string,
-  // false por defecto: hace login como Admin general primero. Al crear
+  // false por defecto: hace login como Admin de casillas primero (desde
+  // que crear casillas es exclusivo de ADMIN_CASILLAS). Al crear
   // MÁS de una casilla seguida en la misma `page` dentro de un mismo
   // test, pasar `true` a partir de la segunda — reintentar login() con
   // una sesión ya activa solo redirige a /dashboard sin mostrar el
@@ -38,7 +42,7 @@ async function crearCasillaDePrueba(
   yaLogueado = false
 ): Promise<{ casillaId: string; seccion: number }> {
   if (!yaLogueado) {
-    await login(page, CREDENCIALES.adminGeneral);
+    await login(page, CREDENCIALES.adminCasillas);
   }
   await page.goto("/casillas/nueva");
 
@@ -88,7 +92,8 @@ async function capturarEnlace(
   await page.getByLabel("Apellido paterno").fill(datos.apellidoPaterno);
   await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
   await page.getByLabel("Teléfono").fill(datos.telefono);
-  await page.getByRole("button", { name: "Guardar ruta" }).click();
+  await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+  await page.getByRole("button", { name: GUARDAR_RUTA }).click();
   await page.waitForURL(/\/rutas$/);
 }
 
@@ -105,7 +110,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
   let casillaId = "";
   let seccion = 0;
 
-  test("el Admin general prepara una casilla de prueba en el distrito del RG", async ({
+  test("el Admin de casillas prepara una casilla de prueba en el distrito del RG", async ({
     page,
   }) => {
     const creada = await crearCasillaDePrueba(page, DISTRITO_RG, "SALINAS");
@@ -130,7 +135,8 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     await page.getByLabel("Apellido paterno").fill("Hernández");
     await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
     await page.getByLabel("Teléfono").fill("4441234567");
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await page.waitForURL(/\/rutas$/);
     await expect(page.getByText(`Sección ${seccion}`)).toBeVisible();
@@ -155,7 +161,9 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     await login(page, CREDENCIALES.adminGeneral);
     await page.goto(`/casillas/${casillaId}`);
     await expect(page.getByRole("heading", { name: "Enlace de casilla" })).toBeVisible();
-    await expect(page.getByText("Rosa Hernández")).toBeVisible();
+    // El nombre aparece también en "Representante General (RG) de esta
+    // casilla"; aquí se busca la línea propia del Enlace.
+    await expect(page.getByText(/^rosa hernández$/i)).toBeVisible();
     await expect(page.getByRole("link", { name: "Editar" })).toBeVisible();
   });
 
@@ -167,10 +175,10 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
 
     await login(page, CREDENCIALES.rg);
     await page.goto(`/rutas/${casillaId}`);
-    await expect(page.getByLabel("Nombre(s)")).toHaveValue("Rosa");
+    await expect(page.getByLabel("Nombre(s)")).toHaveValue("ROSA");
     await page.getByLabel("Nombre(s)").fill("Rosa María");
     await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await page.waitForURL(/\/rutas$/);
     await expect(page.getByText("Rosa María Hernández")).toBeVisible();
@@ -212,7 +220,10 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     await page.getByLabel("Nombre(s)").fill("Ignacio");
     await page.getByLabel("Apellido paterno").fill("Torres");
     await page.getByLabel("Clave de elector").fill(claveElectorDePrueba());
-    await page.getByLabel(/Propone/).fill("Nueva Alianza");
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+    await page.getByLabel("Teléfono", { exact: true }).fill("4441112233");
+    await page.getByLabel(/quién propone \/ recomienda/i).fill("Nueva Alianza");
+    await page.getByLabel("Teléfono de quién propone").fill("4441112244");
     await page.getByRole("button", { name: "Guardar representante" }).click();
     await page.waitForURL(new RegExp(`/casillas/${casillaA}$`));
 
@@ -374,38 +385,53 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
   });
 
   test("un teléfono inválido se rechaza sin guardar el enlace", async ({ page }) => {
+    const antes = await prisma.enlaceCasilla.findUniqueOrThrow({
+      where: { casillaId: casillaTres },
+    });
     await login(page, CREDENCIALES.rg);
     await page.goto(`/rutas/${casillaTres}`); // ya capturada, se intenta editar con datos malos
     await page.getByLabel("Teléfono").fill("123"); // menos de 10 dígitos
     await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await expect(page.getByText(/El teléfono debe tener 10 dígitos/)).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/rutas/${casillaTres}$`)); // no navegó, no se guardó
+    // Una casilla ya capturada abre /rutas/editar/[rutaId]; lo que importa
+    // es que no regresó a /rutas ni cambió nada en BD.
+    await expect(page).not.toHaveURL(/\/rutas$/);
+    const despues = await prisma.enlaceCasilla.findUniqueOrThrow({
+      where: { casillaId: casillaTres },
+    });
+    expect(despues.telefono).toBe(antes.telefono);
+    expect(despues.updatedAt.getTime()).toBe(antes.updatedAt.getTime());
   });
 
   test("una clave de elector con formato inválido se rechaza", async ({ page }) => {
     await login(page, CREDENCIALES.rg);
     await page.goto(`/rutas/${casillaTres}`);
-    await page.getByLabel(/Clave de elector/).fill("CORTA123"); // no llega a 18 caracteres
+    await page.getByLabel(/Clave de elector/).fill("ABC-123/XYZ"); // solo se admiten letras y números
     await page.getByLabel("Teléfono").fill("4441234567");
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await expect(
-      page.getByText(/La clave de elector debe tener 18 caracteres alfanuméricos/)
+      page.getByText(/La clave de elector solo admite letras y números/)
     ).toBeVisible();
   });
 
-  test("editar un enlace capturado nunca vuelve a mostrar la clave de elector", async ({
+  test("editar un enlace capturado prellena sus datos, incluida la clave de elector", async ({
     page,
   }) => {
+    // Decisión de producto: la clave se muestra descifrada al editar para
+    // poder corregirla sin volver a teclearla (ver CLAUDE.md, "Sensitive data").
+    const enlace = await prisma.enlaceCasilla.findUniqueOrThrow({
+      where: { casillaId: casillaTres },
+      select: { claveElectorCifrada: true },
+    });
     await login(page, CREDENCIALES.rg);
     await page.goto(`/rutas/${casillaTres}`);
-    // Nombre/apellido/teléfono sí se prefijan; la clave de elector nunca —
-    // se debe volver a capturar por seguridad (igual que en RC).
-    await expect(page.getByLabel("Nombre(s)")).toHaveValue("Primero");
-    await expect(page.getByLabel(/Clave de elector/)).toHaveValue("");
-    await expect(page.getByText(/vuelve a capturarla para confirmarla/)).toBeVisible();
+    await expect(page.getByLabel("Nombre(s)")).toHaveValue("PRIMERO");
+    await expect(page.getByLabel(/Clave de elector/)).toHaveValue(
+      decryptField(enlace.claveElectorCifrada)
+    );
   });
 
   // --- Captura encadenada: una persona, varias casillas, un solo guardado ---
@@ -434,6 +460,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     await page.getByLabel("Apellido paterno").fill("Cadena");
     await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
     await page.getByLabel("Teléfono").fill("4442223344");
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
 
     // Buscar por sección y agregar la primera casilla.
     await page.getByLabel(/Agregar casilla/).fill(String(seccionCadenaA));
@@ -454,7 +481,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
 
     await expect(page.getByText("Casillas de esta ruta (2)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
     await page.waitForURL(/\/rutas$/);
 
     const enlaceA = await prisma.enlaceCasilla.findUnique({
@@ -463,8 +490,8 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     const enlaceB = await prisma.enlaceCasilla.findUnique({
       where: { casillaId: casillaCadenaB },
     });
-    expect(enlaceA?.nombre).toBe("Beatriz");
-    expect(enlaceB?.nombre).toBe("Beatriz");
+    expect(enlaceA?.nombre).toBe("BEATRIZ");
+    expect(enlaceB?.nombre).toBe("BEATRIZ");
     expect(enlaceA?.telefono).toBe("4442223344");
     expect(enlaceB?.telefono).toBe("4442223344");
     // Las dos casillas quedaron en la MISMA ruta (mismo rutaId) — por eso
@@ -507,6 +534,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     await page.getByLabel("Apellido paterno").fill("SoloUno");
     await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
     await page.getByLabel("Teléfono").fill("4445554433");
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
 
     await page.getByLabel(/Agregar casilla/).fill(String(seccionCadenaC));
     await page
@@ -523,7 +551,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
       .click();
     await expect(page.getByText("Casillas de esta ruta (1)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
     await page.waitForURL(/\/rutas$/);
 
     const enlaceC = await prisma.enlaceCasilla.findUnique({
@@ -532,7 +560,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
     const enlaceD = await prisma.enlaceCasilla.findUnique({
       where: { casillaId: casillaCadenaD },
     });
-    expect(enlaceC?.nombre).toBe("Sergio");
+    expect(enlaceC?.nombre).toBe("SERGIO");
     expect(enlaceD).toBeNull();
 
     // Solo quedó una casilla en la ruta guardada — su tarjeta lo refleja.
@@ -546,7 +574,7 @@ test.describe.serial("Rutas: captura, orden, validaciones y dashboard del RG", (
   }) => {
     await login(page, CREDENCIALES.rg);
     await page.goto("/rutas/nueva");
-    await expect(page.getByRole("button", { name: "Guardar ruta" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: GUARDAR_RUTA })).toBeDisabled();
   });
 });
 
@@ -568,11 +596,12 @@ test.describe("Acceso al módulo de Rutas por rol y localidad", () => {
   test("Admin general también puede usar el módulo de Rutas, sin restricción de distrito", async ({
     page,
   }) => {
-    // crearCasillaDePrueba ya deja la sesión de Admin general iniciada en
-    // `page` — no volver a llamar login() aquí: /login con una sesión ya
-    // activa solo redirige a /dashboard sin mostrar el formulario, y
-    // login() se quedaría esperando un campo que nunca aparece.
+    // crearCasillaDePrueba deja la sesión de Admin de casillas iniciada en
+    // `page`; /login con una sesión activa solo redirige a /dashboard, así
+    // que se borran las cookies antes de entrar como Admin general.
     const { casillaId, seccion } = await crearCasillaDePrueba(page, "1. MATEHUALA", "AHUALULCO");
+    await page.context().clearCookies();
+    await login(page, CREDENCIALES.adminGeneral);
 
     await page.goto("/rutas");
     await expect(page.getByText(`Sección ${seccion}`)).toBeVisible();
@@ -582,7 +611,8 @@ test.describe("Acceso al módulo de Rutas por rol y localidad", () => {
     await page.getByLabel("Apellido paterno").fill("Ramírez");
     await page.getByLabel(/Clave de elector/).fill(claveElectorDePrueba());
     await page.getByLabel("Teléfono").fill("4449876543");
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await page.waitForURL(/\/rutas$/);
     await expect(page.getByText("Luis Ramírez")).toBeVisible();
@@ -676,7 +706,7 @@ test.describe.serial("Rutas: clave de elector repetida con otra persona", () => 
     await page.getByLabel(/Clave de elector/).fill(clave);
     await page.getByLabel("Teléfono").fill("4441234567");
     await page.getByLabel("Correo electrónico").fill("prueba@example.com");
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await expect(page.getByText(/ya está registrada para OTRA persona/)).toBeVisible();
     expect(await prisma.enlaceCasilla.count({ where: { casillaId: casillaIds[1] } })).toBe(0);
@@ -690,7 +720,7 @@ test.describe.serial("Rutas: clave de elector repetida con otra persona", () => 
     await page.getByLabel(/Clave de elector/).fill(clave);
     await page.getByLabel("Teléfono").fill("4440000099");
     await page.getByLabel("Correo electrónico").fill("prueba@example.com");
-    await page.getByRole("button", { name: "Guardar ruta" }).click();
+    await page.getByRole("button", { name: GUARDAR_RUTA }).click();
 
     await page.waitForURL(/\/rutas$/);
     expect(await prisma.enlaceCasilla.count({ where: { casillaId: casillaIds[1] } })).toBe(1);
