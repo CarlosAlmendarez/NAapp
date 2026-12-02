@@ -229,6 +229,9 @@ export function RepresentanteForm({
             maxLength={18}
             required
             uppercase
+            // Sin autocompletar: el navegador sugeriría la clave de la
+            // persona capturada antes en este equipo.
+            autoComplete="off"
             defaultValue={existente?.claveElector ?? ""}
             {...err("claveElector")}
           />

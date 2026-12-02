@@ -1,13 +1,16 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Printer, TriangleAlert } from "lucide-react";
 import { requireUser } from "@/lib/auth-helpers";
-import { CASA_LABEL, esCasa } from "@/lib/casa";
+import { CASA_LABEL } from "@/lib/casa";
 import { municipiosDisponibles, distritosDisponibles } from "@/lib/casillas-query";
 import {
   obtenerResumenRg,
+  parsearParamsResumenRg,
+  listaRgVisible,
   type FiltrosResumenRg,
+  type ParamsResumenRg,
   type ResumenRg,
   type ResultadoResumenRg,
 } from "@/lib/resumen-rg";
@@ -29,16 +32,6 @@ import {
 
 export const metadata = { title: "Resumen de RG" };
 
-type Params = {
-  municipio?: string;
-  distrito?: string;
-  casa?: string;
-  buscar?: string;
-  varias?: string;
-  orden?: string;
-  dir?: string;
-};
-
 /**
  * Reporte "Resumen de RG" (solo Admin general): cuántos RG distintos hay y
  * cuántas casillas tiene cada uno, filtrable sobre todo por municipio.
@@ -47,7 +40,7 @@ type Params = {
 export default async function ResumenRgPage({
   searchParams,
 }: {
-  searchParams: Promise<Params>;
+  searchParams: Promise<ParamsResumenRg>;
 }) {
   const usuario = await requireUser();
   if (usuario.rol !== "ADMIN_GENERAL") {
@@ -62,21 +55,17 @@ export default async function ResumenRgPage({
 
   // Solo se aceptan valores del catálogo (un valor arbitrario en la URL
   // simplemente se ignora).
-  const municipio = sp.municipio && municipios.includes(sp.municipio) ? sp.municipio : "";
-  const distrito = sp.distrito && distritos.includes(sp.distrito) ? sp.distrito : "";
-  const casa = esCasa(sp.casa) ? sp.casa : "";
-  const buscar = (sp.buscar ?? "").trim().slice(0, 100);
-  const varias = sp.varias === "1";
-  const orden = sp.orden === "nombre" ? "nombre" : "casillas";
-  const dir: "asc" | "desc" =
-    sp.dir === "asc" || sp.dir === "desc" ? sp.dir : orden === "casillas" ? "desc" : "asc";
+  const { municipio, distrito, casa, buscar, varias, orden, dir, filtros } =
+    parsearParamsResumenRg(sp, municipios, distritos);
 
-  const filtros: FiltrosResumenRg = {
-    municipio: municipio || undefined,
-    distrito: distrito || undefined,
-    casa: casa || undefined,
-    buscar: buscar || undefined,
-  };
+  // La vista de impresión recibe exactamente los mismos filtros.
+  const paramsImpresion = new URLSearchParams();
+  for (const [clave, valor] of Object.entries({ municipio, distrito, casa, buscar })) {
+    if (valor) paramsImpresion.set(clave, valor);
+  }
+  if (varias) paramsImpresion.set("varias", "1");
+  paramsImpresion.set("orden", orden);
+  paramsImpresion.set("dir", dir);
 
   return (
     <div className="space-y-6">
@@ -88,12 +77,20 @@ export default async function ResumenRgPage({
             {municipio ? ` · ${municipio}` : " · todo el estado"}.
           </p>
         </div>
-        <Button asChild variant="outline">
-          <Link href="/estadisticas">
-            <ArrowLeft className="h-4 w-4" />
-            Estadísticas
-          </Link>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline">
+            <a href={`/imprimir/rg?${paramsImpresion.toString()}`} target="_blank" rel="noopener">
+              <Printer className="h-4 w-4" />
+              Vista de impresión
+            </a>
+          </Button>
+          <Button asChild variant="outline">
+            <Link href="/estadisticas">
+              <ArrowLeft className="h-4 w-4" />
+              Estadísticas
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <ResumenRgControles
@@ -149,16 +146,25 @@ async function Resumen({
 }) {
   const r = await obtenerResumenRg(usuario, filtros);
 
-  const lista = (varias ? r.rgs.filter((rg) => rg.totalCasillas > 1) : r.rgs).sort((a, b) => {
-    let cmp =
-      orden === "nombre" ? a.nombre.localeCompare(b.nombre) : a.totalCasillas - b.totalCasillas;
-    if (cmp === 0) cmp = a.nombre.localeCompare(b.nombre);
-    return dir === "asc" ? cmp : -cmp;
-  });
+  const lista = listaRgVisible(r.rgs, { varias, orden, dir });
 
   return (
     <div className="space-y-6">
       <Tarjetas r={r} />
+
+      {r.rgConClaveRepetida > 0 && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm text-warning"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>
+            <b>{formatNumero(r.rgConClaveRepetida)} RG</b> tienen una clave de elector que
+            también está capturada para otra persona. Casi siempre es un error de captura:
+            revisa sus casillas (marcadas abajo) y corrige la clave desde “Editar ruta”.
+          </p>
+        </div>
+      )}
 
       {!municipioSeleccionado && r.porMunicipio.length > 1 && (
         <PorMunicipio r={r} />
@@ -297,6 +303,12 @@ function FilaRg({ rg }: { rg: ResumenRg }) {
       <summary className="flex cursor-pointer list-none items-start justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <p className="truncate text-sm font-medium text-foreground">{rg.nombre}</p>
+          {rg.claveRepetida && (
+            <p className="flex items-center gap-1 text-xs font-medium text-warning">
+              <TriangleAlert className="h-3.5 w-3.5" />
+              Clave de elector repetida con otra persona
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             Tel. {rg.telefono} · {rg.municipios.join(", ")}
           </p>

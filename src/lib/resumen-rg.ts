@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { filtroCasillasPorRol, type UsuarioAutenticado } from "@/lib/auth-helpers";
 import { decryptField } from "@/lib/crypto";
 import { nombreCompleto } from "@/lib/utils";
+import { esCasa } from "@/lib/casa";
 
 /**
  * Reporte "Resumen de RG" (solo Admin general, ver
@@ -13,9 +14,14 @@ import { nombreCompleto } from "@/lib/utils";
  * agrupa los enlaces por PERSONA para ver cuántos RG distintos hay y
  * cuántas casillas cubre cada uno.
  *
- * La persona se identifica por su clave de elector (descifrada solo aquí,
- * en el servidor, y NUNCA se devuelve ni se usa como id hacia el
- * cliente); si no se pudiera descifrar, se cae a nombre + teléfono. Solo
+ * La persona se identifica por su clave de elector + nombre normalizado
+ * (la clave se descifra solo aquí, en el servidor, y NUNCA se devuelve ni
+ * se usa como id hacia el cliente); si no se pudiera descifrar, se cae a
+ * nombre + teléfono. La clave SOLA no basta: si por un error de captura
+ * dos personas distintas quedaron con la misma clave, se mostrarían como
+ * un único RG con las casillas de ambos (caso real en Matehuala). Por eso
+ * se agrupa por clave + nombre y, cuando una clave aparece con más de un
+ * nombre, se marca `claveRepetida` para que el Admin la corrija. Solo
  * lectura: no toca ningún dato.
  */
 
@@ -45,6 +51,12 @@ export type ResumenRg = {
   distritos: string[];
   casas: Casa[];
   casillas: CasillaDeRg[];
+  /**
+   * Su clave de elector está capturada también para OTRA persona (otro
+   * nombre): casi seguro un error de captura que hay que corregir desde
+   * "Editar ruta".
+   */
+  claveRepetida: boolean;
 };
 
 export type ResumenRgMunicipio = {
@@ -62,12 +74,14 @@ export type ResultadoResumenRg = {
   totalRg: number;
   rgConVarias: number;
   maxCasillas: number;
+  /** Cuántos RG comparten su clave de elector con otra persona. */
+  rgConClaveRepetida: number;
   /** Cuántos RG tienen 1, 2, 3 y 4 o más casillas. */
   distribucion: { uno: number; dos: number; tres: number; cuatroOMas: number };
   porMunicipio: ResumenRgMunicipio[];
 };
 
-function normalizarTexto(v: string): string {
+export function normalizarTexto(v: string): string {
   return v
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
@@ -82,14 +96,15 @@ function clavePersona(e: {
   apellidoPaterno: string;
   apellidoMaterno: string | null;
   telefono: string;
-}): string {
+}): { persona: string; clave: string | null } {
+  const nombre = normalizarTexto(nombreCompleto(e));
   try {
     const clave = decryptField(e.claveElectorCifrada).trim().toUpperCase();
-    if (clave) return `clave:${clave}`;
+    if (clave) return { persona: `clave:${clave}|${nombre}`, clave };
   } catch {
     // Cae al respaldo de abajo.
   }
-  return `persona:${normalizarTexto(nombreCompleto(e))}|${e.telefono}`;
+  return { persona: `persona:${nombre}|${e.telefono}`, clave: null };
 }
 
 export async function obtenerResumenRg(
@@ -128,12 +143,19 @@ export async function obtenerResumenRg(
     }),
   ]);
 
-  type Acc = ResumenRg & { busqueda: string };
+  type Acc = ResumenRg & { busqueda: string; clave: string | null };
   const porPersona = new Map<string, Acc>();
+  // Cuántas personas (nombres distintos) usan cada clave de elector.
+  const personasPorClave = new Map<string, Set<string>>();
 
   for (const e of enlaces) {
-    const clave = clavePersona(e);
-    let rg = porPersona.get(clave);
+    const { persona, clave } = clavePersona(e);
+    if (clave) {
+      const set = personasPorClave.get(clave) ?? new Set<string>();
+      set.add(persona);
+      personasPorClave.set(clave, set);
+    }
+    let rg = porPersona.get(persona);
     if (!rg) {
       rg = {
         id: e.id,
@@ -144,9 +166,11 @@ export async function obtenerResumenRg(
         distritos: [],
         casas: [],
         casillas: [],
+        claveRepetida: false,
         busqueda: "",
+        clave,
       };
-      porPersona.set(clave, rg);
+      porPersona.set(persona, rg);
     }
     rg.totalCasillas += 1;
     rg.casillas.push({ ...e.casilla, casa: e.casa });
@@ -158,6 +182,9 @@ export async function obtenerResumenRg(
   }
 
   let todos = Array.from(porPersona.values());
+  for (const rg of todos) {
+    rg.claveRepetida = rg.clave !== null && (personasPorClave.get(rg.clave)?.size ?? 0) > 1;
+  }
   if (filtros.buscar) {
     const q = normalizarTexto(filtros.buscar);
     todos = todos.filter((rg) => rg.busqueda.includes(q));
@@ -173,7 +200,7 @@ export async function obtenerResumenRg(
         a.tipoCasilla.localeCompare(b.tipoCasilla)
     );
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { busqueda, ...resto } = rg;
+    const { busqueda, clave, ...resto } = rg;
     return resto;
   });
 
@@ -226,9 +253,79 @@ export async function obtenerResumenRg(
     totalRg: rgs.length,
     rgConVarias: rgs.length - distribucion.uno,
     maxCasillas,
+    rgConClaveRepetida: rgs.filter((rg) => rg.claveRepetida).length,
     distribucion,
     porMunicipio: Array.from(municipios.values()).sort((a, b) =>
       a.municipio.localeCompare(b.municipio)
     ),
   };
+}
+
+// ---------------------------------------------------------------------
+// Parámetros de la URL compartidos por la pantalla (/estadisticas/rg) y su
+// vista de impresión (/imprimir/rg), para que ambas muestren lo mismo.
+
+export type ParamsResumenRg = {
+  municipio?: string;
+  distrito?: string;
+  casa?: string;
+  buscar?: string;
+  varias?: string;
+  orden?: string;
+  dir?: string;
+};
+
+export type VistaResumenRg = {
+  municipio: string;
+  distrito: string;
+  casa: Casa | "";
+  buscar: string;
+  varias: boolean;
+  orden: "nombre" | "casillas";
+  dir: "asc" | "desc";
+  filtros: FiltrosResumenRg;
+};
+
+/** Valida los parámetros contra el catálogo (lo arbitrario se ignora). */
+export function parsearParamsResumenRg(
+  sp: ParamsResumenRg,
+  municipios: string[],
+  distritos: string[]
+): VistaResumenRg {
+  const municipio = sp.municipio && municipios.includes(sp.municipio) ? sp.municipio : "";
+  const distrito = sp.distrito && distritos.includes(sp.distrito) ? sp.distrito : "";
+  const casa: Casa | "" = esCasa(sp.casa) ? sp.casa : "";
+  const buscar = (sp.buscar ?? "").trim().slice(0, 100);
+  const varias = sp.varias === "1";
+  const orden = sp.orden === "nombre" ? "nombre" : "casillas";
+  const dir: "asc" | "desc" =
+    sp.dir === "asc" || sp.dir === "desc" ? sp.dir : orden === "casillas" ? "desc" : "asc";
+  return {
+    municipio,
+    distrito,
+    casa,
+    buscar,
+    varias,
+    orden,
+    dir,
+    filtros: {
+      municipio: municipio || undefined,
+      distrito: distrito || undefined,
+      casa: casa || undefined,
+      buscar: buscar || undefined,
+    },
+  };
+}
+
+/** Aplica "solo con más de una casilla" y el orden elegido. */
+export function listaRgVisible(
+  rgs: ResumenRg[],
+  v: Pick<VistaResumenRg, "varias" | "orden" | "dir">
+): ResumenRg[] {
+  return (v.varias ? rgs.filter((rg) => rg.totalCasillas > 1) : [...rgs]).sort((a, b) => {
+    let cmp =
+      v.orden === "nombre" ? a.nombre.localeCompare(b.nombre) : a.totalCasillas - b.totalCasillas;
+    if (cmp === 0) cmp = a.nombre.localeCompare(b.nombre);
+    return v.dir === "asc" ? cmp : -cmp;
+  });
 }

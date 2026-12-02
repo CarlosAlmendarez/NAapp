@@ -6,6 +6,7 @@ import {
   seccionDePrueba,
   claveElectorDePrueba,
 } from "./helpers";
+import { encryptField } from "../src/lib/crypto";
 
 /**
  * Módulo de Rutas: el Representante General (RG) recorre las casillas de
@@ -616,5 +617,82 @@ test.describe("Acceso al módulo de Rutas por rol y localidad", () => {
     await login(page, CREDENCIALES.rg);
     await page.goto("/rutas");
     await expect(page.getByRole("combobox", { name: "Distrito local" })).toHaveCount(0);
+  });
+});
+
+/**
+ * Una misma clave de elector no puede quedar a nombre de dos personas
+ * distintas (error real en Matehuala: el reporte de RG juntaba a dos RG en
+ * uno). Datos preparados directo en BD para no depender de la cadena
+ * serial de arriba.
+ */
+test.describe.serial("Rutas: clave de elector repetida con otra persona", () => {
+  const clave = claveElectorDePrueba();
+  const casillaIds: string[] = [];
+
+  test.beforeAll(async () => {
+    const municipio = (
+      await prisma.casilla.findFirstOrThrow({ where: { distritoLocal: DISTRITO_RG } })
+    ).municipio;
+    for (const nombre of ["OTRAPERSONA", "LIBRE"]) {
+      const casilla = await prisma.casilla.create({
+        data: {
+          distritoLocal: DISTRITO_RG,
+          municipio,
+          seccion: seccionDePrueba(),
+          tipoCasilla: "B",
+          domicilio: "Calle de prueba rutas",
+          coloniaLocalidad: MARCADOR,
+          ubicacion: "Ubicación de prueba rutas",
+          ...(nombre === "OTRAPERSONA"
+            ? {
+                enlace: {
+                  create: {
+                    casa: "C26",
+                    nombre,
+                    apellidoPaterno: "PRUEBA",
+                    claveElectorCifrada: encryptField(clave),
+                    telefono: "4440000099",
+                    rutaId: `ruta-clave-${Date.now()}`,
+                  },
+                },
+              }
+            : {}),
+        },
+      });
+      casillaIds.push(casilla.id);
+    }
+  });
+
+  test.afterAll(async () => {
+    await prisma.casilla.deleteMany({ where: { id: { in: casillaIds } } });
+  });
+
+  test("se rechaza capturar a otra persona con esa clave", async ({ page }) => {
+    await login(page, CREDENCIALES.rg);
+    await page.goto(`/rutas/${casillaIds[1]}`);
+    await page.getByLabel("Nombre(s)").fill("Distinta");
+    await page.getByLabel("Apellido paterno").fill("Persona");
+    await page.getByLabel(/Clave de elector/).fill(clave);
+    await page.getByLabel("Teléfono").fill("4441234567");
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+    await page.getByRole("button", { name: "Guardar ruta" }).click();
+
+    await expect(page.getByText(/ya está registrada para OTRA persona/)).toBeVisible();
+    expect(await prisma.enlaceCasilla.count({ where: { casillaId: casillaIds[1] } })).toBe(0);
+  });
+
+  test("la MISMA persona sí puede usar su clave en otra ruta", async ({ page }) => {
+    await login(page, CREDENCIALES.rg);
+    await page.goto(`/rutas/${casillaIds[1]}`);
+    await page.getByLabel("Nombre(s)").fill("otrapersona");
+    await page.getByLabel("Apellido paterno").fill("Prueba");
+    await page.getByLabel(/Clave de elector/).fill(clave);
+    await page.getByLabel("Teléfono").fill("4440000099");
+    await page.getByLabel("Correo electrónico").fill("prueba@example.com");
+    await page.getByRole("button", { name: "Guardar ruta" }).click();
+
+    await page.waitForURL(/\/rutas$/);
+    expect(await prisma.enlaceCasilla.count({ where: { casillaId: casillaIds[1] } })).toBe(1);
   });
 });

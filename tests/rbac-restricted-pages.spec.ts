@@ -33,6 +33,15 @@ test.describe("Solo Admin general entra a /cuenta/password y /estadisticas", () 
       await page.goto("/estadisticas/rg");
       await expect(page).toHaveURL(/\/dashboard/);
     });
+
+    test(`${nombreRol} no puede ver /imprimir/rg`, async ({ page }) => {
+      await login(page, credenciales);
+      // Con loading.tsx la respuesta se transmite (status 200) antes del
+      // notFound(), así que se verifica el contenido, no el código HTTP.
+      await page.goto("/imprimir/rg");
+      await expect(page.getByRole("heading", { name: "Página no encontrada" })).toBeVisible();
+      await expect(page.getByTestId("impresion-rg-lista")).toHaveCount(0);
+    });
   }
 });
 

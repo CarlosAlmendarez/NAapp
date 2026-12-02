@@ -14,7 +14,9 @@ import {
   buscarCasillasParaRuta,
   type CasillaBusquedaRuta,
 } from "@/lib/rutas-query";
-import { encryptField } from "@/lib/crypto";
+import { encryptField, decryptField } from "@/lib/crypto";
+import { nombreCompleto } from "@/lib/utils";
+import { normalizarTexto } from "@/lib/resumen-rg";
 import { registrarAuditoria } from "@/lib/audit";
 import { ejecutarAccion, AccionError, type ActionResult } from "@/lib/action-result";
 
@@ -117,6 +119,40 @@ export async function guardarRutaEnlaces(
     const claveNuevaCifrada = datos.claveElector ? encryptField(datos.claveElector) : null;
     if (!claveNuevaCifrada && casillas.some((c) => !c.enlace)) {
       throw new AccionError("La clave de elector es obligatoria.");
+    }
+
+    // Una misma clave de elector no puede quedar a nombre de dos personas
+    // distintas (error de captura típico: copiar/autocompletar la clave del
+    // RG anterior). La misma persona con varias rutas sí está permitida.
+    // La clave se cifra con IV aleatorio, así que hay que descifrar para
+    // comparar; son a lo más unos miles de enlaces.
+    if (datos.claveElector) {
+      const claveNueva = datos.claveElector.trim().toUpperCase();
+      const nombreNuevo = normalizarTexto(nombreCompleto(datos));
+      const otros = await prisma.enlaceCasilla.findMany({
+        where: { casillaId: { notIn: idsUnicos } },
+        select: {
+          nombre: true,
+          apellidoPaterno: true,
+          apellidoMaterno: true,
+          claveElectorCifrada: true,
+        },
+      });
+      const choca = otros.some((o) => {
+        let clave: string;
+        try {
+          clave = decryptField(o.claveElectorCifrada).trim().toUpperCase();
+        } catch {
+          return false;
+        }
+        return clave === claveNueva && normalizarTexto(nombreCompleto(o)) !== nombreNuevo;
+      });
+      if (choca) {
+        throw new AccionError(
+          "Esta clave de elector ya está registrada para OTRA persona en otra ruta. " +
+            "Verifica la clave en la credencial (INE); si es correcta, corrige primero la ruta de la otra persona."
+        );
+      }
     }
 
     // El orden dentro de la ruta es el orden en que vienen las casillas

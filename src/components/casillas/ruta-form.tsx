@@ -289,6 +289,10 @@ export function RutaForm({
               maxLength={18}
               required
               uppercase
+              // Sin autocompletar: el navegador sugeriría la clave del RG
+              // capturado antes en este equipo (así se duplicó una clave
+              // entre dos personas en Matehuala).
+              autoComplete="off"
             />
             <FieldError messages={fieldErrors.claveElector} />
           </div>
